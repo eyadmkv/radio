@@ -43,7 +43,11 @@ jobs:
         # The release variant has no unit-test task of its own (AGP only creates the debug one
         # here), so the shrunk build is proven by the release assemble below plus the warnings R8
         # prints, not by a second test run.
-        run: ./gradlew --no-daemon --stacktrace assembleDebug testDebugUnitTest
+        #
+        # testDebugUnitTest is an Android task and covers only the Android modules. The two plain
+        # Kotlin modules have their own `test` task, and without it named here their tests never
+        # ran: the update decision and the whole feed parser were checked by nobody on CI.
+        run: ./gradlew --no-daemon --stacktrace assembleDebug testDebugUnitTest :core:model:test :core:podcast:test
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4

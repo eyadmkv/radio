@@ -1333,6 +1333,9 @@ private fun UpdatePrompt(graph: AppGraph) {
     var update by remember { mutableStateOf<UpdateResult.Available?>(null) }
     // Non-null while the APK is arriving: the dialog then shows the download instead of its buttons.
     var downloading by remember { mutableStateOf<Float?>(null) }
+    // The message for an attempt that ended before the installer: a file that arrived damaged, or a
+    // permission the phone has not granted. The prompt stays up so another try is one tap away.
+    var notice by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(Unit) {
         val today = UpdateChecker.today()
@@ -1373,12 +1376,19 @@ private fun UpdatePrompt(graph: AppGraph) {
             title = {
                 Text(
                     stringResource(
-                        if (progress == null) R.string.update_title else R.string.update_downloading_title,
+                        when {
+                            progress != null -> R.string.update_downloading_title
+                            notice != null -> R.string.update_incomplete_title
+                            else -> R.string.update_title
+                        },
                     ),
                 )
             },
             text = {
-                if (progress == null) {
+                val message = notice
+                if (progress == null && message != null) {
+                    Text(stringResource(message))
+                } else if (progress == null) {
                     Text(stringResource(R.string.update_body, available.version, BuildConfig.VERSION_NAME))
                 } else {
                     Column {
@@ -1402,16 +1412,20 @@ private fun UpdatePrompt(graph: AppGraph) {
                 if (progress == null) {
                     TextButton(
                         onClick = {
-                            val url = available.apkUrl
+                            val asset = available.asset
                             downloading = 0f
+                            notice = null
                             scope.launch {
-                                val outcome = graph.updateChecker.downloadAndInstall(url) { fraction ->
+                                val outcome = graph.updateChecker.downloadAndInstall(asset) { fraction ->
                                     // The download reports from its own thread; the dialog is drawn
                                     // from the main one.
                                     scope.launch { downloading = fraction }
                                 }
                                 downloading = null
-                                update = null
+                                // Nothing that ends before the installer closes the prompt any
+                                // more: a damaged file and a missing permission are both fixed by
+                                // trying again, and the next automatic check is a day away.
+                                if (outcome == UpdateInstall.HandedToInstaller) update = null
                                 when (outcome) {
                                     // Marked as asked only once the installer has the APK: a
                                     // download that failed or a permission that is missing must not
@@ -1427,23 +1441,24 @@ private fun UpdatePrompt(graph: AppGraph) {
 
                                     UpdateInstall.NeedsPermission -> {
                                         graph.updateChecker.requestInstallPermission()
+                                        notice = R.string.update_needs_permission
+                                    }
+
+                                    UpdateInstall.Corrupt -> notice = R.string.update_corrupt_body
+
+                                    UpdateInstall.Failed -> {
+                                        update = null
                                         Toast.makeText(
                                             context,
-                                            R.string.update_needs_permission,
+                                            R.string.update_failed,
                                             Toast.LENGTH_LONG,
                                         ).show()
                                     }
-
-                                    UpdateInstall.Failed -> Toast.makeText(
-                                        context,
-                                        R.string.update_failed,
-                                        Toast.LENGTH_LONG,
-                                    ).show()
                                 }
                             }
                         },
                     ) {
-                        Text(stringResource(R.string.update_now))
+                        Text(stringResource(if (notice == null) R.string.update_now else R.string.update_retry))
                     }
                 }
             },

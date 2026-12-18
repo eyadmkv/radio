@@ -82,4 +82,59 @@ class UpdateTest {
         // Named like ours but not an APK at all: the suffix rule still has to hold.
         assertNull(Update.apkToInstall(listOf(Update.Asset("mawja-1.0.7.apk.sha256", 1, "https://example/sum"))))
     }
+
+    @Test
+    fun `a file of the wrong size is not the release's file`() {
+        val asset = Update.Asset("mawja-1.0.8.apk", 7_211_801, "https://example/mawja", DIGEST)
+
+        // The 1_0_8 failure: the installer opened on a file whose bytes were not the published ones.
+        assertFalse(Update.isIntact(asset, actualSize = 7_211_801 - 1, actualSha256 = HEX))
+        assertFalse(Update.isIntact(asset, actualSize = 0, actualSha256 = HEX))
+        assertTrue(Update.isIntact(asset, actualSize = 7_211_801, actualSha256 = HEX))
+    }
+
+    @Test
+    fun `the right size with the wrong bytes is refused, which size alone cannot catch`() {
+        val asset = Update.Asset("mawja-1.0.8.apk", 7_211_801, "https://example/mawja", DIGEST)
+
+        assertFalse(Update.isIntact(asset, actualSize = 7_211_801, actualSha256 = "0".repeat(64)))
+        assertFalse(Update.isIntact(asset, actualSize = 7_211_801, actualSha256 = null))
+    }
+
+    @Test
+    fun `a digest is compared whatever case it arrives in`() {
+        val asset = Update.Asset("mawja-1.0.8.apk", 10, "https://example/mawja", DIGEST)
+
+        assertTrue(Update.isIntact(asset, actualSize = 10, actualSha256 = HEX.uppercase()))
+    }
+
+    @Test
+    fun `without a digest from the api the size still has to match`() {
+        val asset = Update.Asset("mawja-1.0.7.apk", 10, "https://example/mawja")
+
+        assertTrue(Update.isIntact(asset, actualSize = 10, actualSha256 = null))
+        assertFalse(Update.isIntact(asset, actualSize = 9, actualSha256 = null))
+    }
+
+    @Test
+    fun `nothing to compare against is never intact`() {
+        assertFalse(Update.isIntact(null, actualSize = 10, actualSha256 = HEX))
+        assertFalse(Update.isIntact(Update.Asset("mawja.apk", 0, "https://example/mawja"), 0, null))
+    }
+
+    @Test
+    fun `only a sha256 digest is a check this app can make`() {
+        assertEquals(HEX, Update.sha256Of(DIGEST))
+        assertNull(Update.sha256Of(null))
+        assertNull(Update.sha256Of(""))
+        assertNull(Update.sha256Of(HEX))
+        assertNull(Update.sha256Of("sha512:$HEX"))
+        assertNull(Update.sha256Of("sha256:not-hex-at-all"))
+        assertNull(Update.sha256Of("sha256:" + "a".repeat(63)))
+    }
+
+    private companion object {
+        const val HEX = "e52d52cce6cdf431ce35e8e2706b14480374091e2a32dae45a5503f2801977c0"
+        const val DIGEST = "sha256:$HEX"
+    }
 }

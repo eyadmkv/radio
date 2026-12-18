@@ -16,11 +16,15 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.time.LocalDate
+import java.util.Locale
+import java.util.zip.ZipFile
 
 /** What the app should do about an update, if anything. */
 sealed interface UpdateResult {
     data object None : UpdateResult
-    data class Available(val version: String, val apkUrl: String) : UpdateResult
+
+    /** [asset] is the release's own file, with the size and digest the API reported for it. */
+    data class Available(val version: String, val asset: Update.Asset) : UpdateResult
 }
 
 /** How the install ended, so the prompt can say something instead of closing on silence. */
@@ -31,17 +35,26 @@ sealed interface UpdateInstall {
     /** Android has not been told this app may install packages yet, so the installer would refuse. */
     data object NeedsPermission : UpdateInstall
 
-    /** The download failed, or what arrived was not this app. */
+    /**
+     * What arrived was not the file the release published: short, or damaged in transit. It is
+     * deleted rather than handed over, and trying again is the whole fix.
+     */
+    data object Corrupt : UpdateInstall
+
+    /** The download failed, or what arrived was a whole file that is not this app. */
     data object Failed : UpdateInstall
 }
 
 /**
  * Looks for a newer release and, if one is there, offers it.
  *
- * Everything about this fails open. Offline, a 404, a rate limit, a release with no APK, an APK
- * whose package or signing certificate is not this app's, and an install the user cancels all end
- * in no prompt or no install, never in an error the user has to deal with. Only a real release APK
- * is ever offered: a CI artifact URL is not installable by design.
+ * The offering fails open, the handing over fails closed. Offline, a 404, a rate limit, a release
+ * with no APK, an APK whose package or signing certificate is not this app's, and an install the
+ * user cancels all end in no prompt or no install, never in an error the user has to deal with. But
+ * nothing reaches the installer until its bytes match the release's own size and digest: a damaged
+ * download is the one failure the person cannot act on at the installer, so it is caught here and
+ * said in words. Only a real release APK is ever offered: a CI artifact URL is not installable by
+ * design.
  */
 class UpdateChecker(private val context: Context) {
 
@@ -49,8 +62,8 @@ class UpdateChecker(private val context: Context) {
         val release = fetchLatestRelease() ?: return@withContext UpdateResult.None
         if (release.draft || release.prerelease) return@withContext UpdateResult.None
         if (!Update.isNewer(release.tag, installedVersion)) return@withContext UpdateResult.None
-        val apkUrl = release.apkUrl ?: return@withContext UpdateResult.None
-        UpdateResult.Available(version = release.tag.removePrefix("v"), apkUrl = apkUrl)
+        val asset = release.asset ?: return@withContext UpdateResult.None
+        UpdateResult.Available(version = release.tag.removePrefix("v"), asset = asset)
     }
 
     /**
@@ -58,19 +71,32 @@ class UpdateChecker(private val context: Context) {
      *
      * [onProgress] is called with a fraction of the download as it arrives, on this thread, at most
      * once per percent: a 7 MB APK over mobile data is several seconds in which the app would
-     * otherwise look like it had ignored the tap. The certificate check is the one that matters: an
-     * APK signed by somebody else cannot replace this app, so it must never reach the installer in
-     * the first place.
+     * otherwise look like it had ignored the tap. Two checks stand between the bytes and the
+     * installer: the file has to be the one the release published, byte for byte, and it has to be
+     * this app, signed with the same certificate, because an APK signed by somebody else cannot
+     * replace it.
      */
     suspend fun downloadAndInstall(
-        apkUrl: String,
+        asset: Update.Asset,
         onProgress: (Float) -> Unit = {},
     ): UpdateInstall = withContext(Dispatchers.IO) {
         // Android 8 and up will not start an install from an app the person has not allowed, and
         // the installer's own refusal is a dead end without that setting, so it is asked for first.
         if (!canInstall()) return@withContext UpdateInstall.NeedsPermission
-        val file = runCatching { download(apkUrl, onProgress) }.getOrNull()
+        val file = runCatching { download(asset, onProgress) }.getOrNull()
             ?: return@withContext UpdateInstall.Failed
+        // The file is checked against the release's own figures before the installer is told about
+        // it at all. A short or damaged file used to be handed over, and the installer answered with
+        // a signature failure the person could do nothing with; a download is not an update until
+        // it is the file the release published.
+        val intact = runCatching {
+            Update.isIntact(asset, actualSize = file.length(), actualSha256 = sha256(file)) &&
+                (Update.sha256Of(asset.digest) != null || zipIsIntact(file))
+        }.getOrDefault(false)
+        if (!intact) {
+            file.delete()
+            return@withContext UpdateInstall.Corrupt
+        }
         if (!isOurApk(file)) {
             file.delete()
             return@withContext UpdateInstall.Failed
@@ -118,35 +144,37 @@ class UpdateChecker(private val context: Context) {
                                 name = asset.optString("name"),
                                 sizeBytes = asset.optLong("size"),
                                 url = url,
+                                digest = asset.optString("digest").takeIf { it.isNotBlank() },
                             ),
                         )
                     }
                 }
             }
-            val apkUrl = Update.apkToInstall(candidates)?.url
             Release(
                 tag = json.optString("tag_name"),
                 draft = json.optBoolean("draft"),
                 prerelease = json.optBoolean("prerelease"),
-                apkUrl = apkUrl,
+                asset = Update.apkToInstall(candidates),
             )
         } finally {
             connection.disconnect()
         }
     }.getOrNull()
 
-    private fun download(apkUrl: String, onProgress: (Float) -> Unit): File? {
+    private fun download(asset: Update.Asset, onProgress: (Float) -> Unit): File? {
         val target = File(context.cacheDir, UPDATE_FILE)
         // An APK left behind by an earlier attempt is deleted first: a download that failed half
         // way would otherwise sit there looking like the update, and the next check could offer it.
         if (target.exists() && !target.delete()) return null
-        val connection = URL(apkUrl).openConnection() as HttpURLConnection
+        val connection = URL(asset.url).openConnection() as HttpURLConnection
         connection.connectTimeout = TIMEOUT_MS
         connection.readTimeout = TIMEOUT_MS
         connection.setRequestProperty("User-Agent", USER_AGENT)
         try {
             if (connection.responseCode != 200) return null
-            val total = connection.contentLengthLong
+            // The release's own size when the server does not send one: a chunked answer would
+            // otherwise sit at nothing and then jump to done.
+            val total = connection.contentLengthLong.takeIf { it > 0L } ?: asset.sizeBytes
             var written = 0L
             var lastPercent = -1
             connection.inputStream.use { input ->
@@ -168,8 +196,10 @@ class UpdateChecker(private val context: Context) {
                     output.flush()
                 }
             }
-            // A write that stopped early is not an APK, and the installer would only reject it.
-            if (written == 0L || (total > 0L && written != total)) {
+            // Nothing at all arrived: that is a failed download, not a damaged one. A file that is
+            // merely short is returned and judged against the release's own size, which is the only
+            // figure that says what the file should have been.
+            if (written == 0L) {
                 target.delete()
                 return null
             }
@@ -195,6 +225,44 @@ class UpdateChecker(private val context: Context) {
         return candidate.isNotEmpty() && candidate == installed
     }
 
+    /** The digest of the bytes on disk, in the same ASCII hex the release API reports. */
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(BUFFER_BYTES)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        // Locale.US on purpose: a formatter on an Arabic phone writes other digits, and the digest
+        // would then never match the one the release published.
+        return digest.digest().joinToString("") { String.format(Locale.US, "%02x", it) }
+    }
+
+    /**
+     * Whether the archive's own checksums agree with its contents.
+     *
+     * Only used when the release carries no digest: it reads every entry, so a file damaged in the
+     * middle of its data fails even though its length is right. It cannot prove the file is this
+     * app's, which is what [isOurApk] is for, and it is not a substitute for the release's digest.
+     */
+    private fun zipIsIntact(file: File): Boolean = runCatching {
+        ZipFile(file).use { zip ->
+            val buffer = ByteArray(BUFFER_BYTES)
+            for (entry in zip.entries()) {
+                if (entry.isDirectory) continue
+                zip.getInputStream(entry).use { input ->
+                    while (input.read(buffer) >= 0) {
+                        // Reading is the check: the stream raises when the entry's CRC disagrees.
+                    }
+                }
+            }
+        }
+        true
+    }.getOrDefault(false)
+
     private fun install(file: File): Boolean {
         val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -213,7 +281,7 @@ class UpdateChecker(private val context: Context) {
         val tag: String,
         val draft: Boolean,
         val prerelease: Boolean,
-        val apkUrl: String?,
+        val asset: Update.Asset?,
     )
 
     companion object {
