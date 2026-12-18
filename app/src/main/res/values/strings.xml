@@ -29,4 +29,7 @@
     <string name="update_downloading_title">جارٍ تنزيل التحديث</string>
     <string name="update_downloading_body">تم تنزيل %1$d%% من الحزمة.</string>
     <string name="update_handed_to_installer">فُتح مُثبِّت أندرويد. أكمِل التثبيت من هناك.</string>
+    <string name="update_incomplete_title">لم يكتمل التحديث</string>
+    <string name="update_corrupt_body">الملف الذي وصل تالف أو ناقص، فلم يُسلَّم إلى المُثبِّت. جرّب التنزيل مرة أخرى على اتصال أفضل.</string>
+    <string name="update_retry">إعادة المحاولة</string>
 </resources>
