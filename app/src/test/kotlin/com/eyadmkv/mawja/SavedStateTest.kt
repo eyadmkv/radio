@@ -1,5 +1,6 @@
 package com.eyadmkv.mawja
 
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,13 +21,20 @@ class SavedStateTest {
         override fun canBeSaved(value: Any): Boolean = true
     }
 
+    /**
+     * Compose declares `save` on the saver with a [SaverScope] as its extension receiver, so it is
+     * called from inside a scope rather than with one as an argument.
+     */
+    private fun <Original, Saveable : Any> Saver<Original, Saveable>.saved(value: Original): Saveable =
+        with(saveable) { save(value) }!!
+
     @Test
     fun `a tab and the screen pushed over it are both saved`() {
         val nav = Navigator()
         nav.selectTab(Screen.Favorites)
         nav.go(Screen.Settings)
 
-        val restored = Navigator.Saver.restore(Navigator.Saver.save(saveable, nav)!!)!!
+        val restored = Navigator.Saver.restore(Navigator.Saver.saved(nav))!!
 
         assertEquals(Screen.Favorites, restored.tab)
         assertEquals(Screen.Settings, restored.screen)
@@ -40,7 +48,7 @@ class SavedStateTest {
         nav.selectTab(Screen.Podcasts)
         nav.go(Screen.EpisodePlayer)
 
-        val restored = Navigator.Saver.restore(Navigator.Saver.save(saveable, nav)!!)!!
+        val restored = Navigator.Saver.restore(Navigator.Saver.saved(nav))!!
 
         assertEquals(Screen.Podcasts, restored.tab)
         assertEquals(Screen.Podcasts, restored.screen)
@@ -87,7 +95,7 @@ class SavedStateTest {
         val endsAt = sleep.endsAt!!
         sleep.sheetVisible = true
 
-        val restored = SleepTimer.Saver.restore(SleepTimer.Saver.save(saveable, sleep)!!)!!
+        val restored = SleepTimer.Saver.restore(SleepTimer.Saver.saved(sleep))!!
 
         assertEquals(45, restored.minutes)
         assertEquals(endsAt, restored.endsAt)
@@ -100,7 +108,7 @@ class SavedStateTest {
         sleep.start()
         sleep.stop()
 
-        val restored = SleepTimer.Saver.restore(SleepTimer.Saver.save(saveable, sleep)!!)!!
+        val restored = SleepTimer.Saver.restore(SleepTimer.Saver.saved(sleep))!!
 
         assertNull(restored.endsAt)
         assertEquals(DEFAULT_SLEEP_MINUTES, restored.minutes)
