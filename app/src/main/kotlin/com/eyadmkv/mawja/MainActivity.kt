@@ -96,9 +96,10 @@ import com.eyadmkv.mawja.core.model.LayoutMode
 import com.eyadmkv.mawja.core.model.Station
 import com.eyadmkv.mawja.core.model.ThemeMode
 import com.eyadmkv.mawja.core.model.Update as UpdatePolicy
-import androidx.media3.common.MimeTypes
 import com.eyadmkv.mawja.core.playback.PlaybackService
 import com.eyadmkv.mawja.core.playback.WaveformBus
+import com.eyadmkv.mawja.core.playback.broadcastPlayback
+import com.eyadmkv.mawja.core.playback.toBroadcastMediaItem
 import com.eyadmkv.mawja.core.playback.toMediaItem
 import com.eyadmkv.mawja.core.podcast.PodcastEpisode
 import com.eyadmkv.mawja.core.podcast.PodcastShow
@@ -496,14 +497,24 @@ private fun MawjaApp(
             }
 
             // A stream that fails must stop looking like it is playing: the bar and the play
-            // control are the only place the user can see what the player actually thinks.
+            // control are the only place the user can see what the player actually thinks. When
+            // it is one of the broadcaster's stations, it must also say so: the station stays in
+            // the list, and the dialog offers a fresh resolve or the broadcaster's own page.
             override fun onPlayerError(error: PlaybackException) {
-                if (BroadcastStations.isBroadcast(playerState.station?.id)) {
+                // The bar can already name a station the player has not been given yet, while a
+                // broadcast resolves; the error belongs to whatever the player actually holds.
+                val failed = playerState.station
+                val inPlayer = active.currentMediaItem?.mediaId
+                val broadcastFailed = failed != null &&
+                    inPlayer == failed.id &&
+                    BroadcastStations.isBroadcast(failed.id)
+                if (broadcastFailed) {
                     // A broadcaster's stream URL is signed and expires, so replaying the same one
                     // can only fail again: the item is dropped, and tapping the station again
                     // resolves a fresh URL instead of retrying a dead one.
                     playerState = PlayerBarState()
                     active.stop()
+                    broadcastFailure = failed
                 } else {
                     playerState = playerState.copy(playing = false, buffering = false)
                 }
@@ -547,14 +558,22 @@ private fun MawjaApp(
                 // could be played later. Everything else about it is an ordinary station.
                 scope.launch {
                     val stream = runCatching { graph.broadcast.resolve(videoId) }.getOrNull()
+                    // Resolving takes a moment, and the listener may have picked something else in
+                    // it: only the selection that is still current may reach the player or the
+                    // dialog, or an older station would start playing under the newer one's name.
+                    if (nowPlaying?.id != station.id) return@launch
                     if (stream == null) {
                         playerState = PlayerBarState()
                         broadcastFailure = station
                     } else {
                         controller?.let { active ->
+                            // The station the table keeps carries the broadcaster's page, not the
+                            // audio: what the player is handed is the rendition resolved here.
                             active.setMediaItem(
-                                station.copy(logoUrl = stream.artworkUrl ?: station.logoUrl)
-                                    .toMediaItem(context, mimeType = MimeTypes.APPLICATION_M3U8),
+                                station.toBroadcastMediaItem(
+                                    context,
+                                    station.broadcastPlayback(stream.url, stream.artworkUrl),
+                                ),
                             )
                             active.prepare()
                             active.play()

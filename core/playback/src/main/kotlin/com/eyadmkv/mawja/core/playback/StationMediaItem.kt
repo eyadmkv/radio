@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import com.eyadmkv.mawja.core.model.Countries
 import com.eyadmkv.mawja.core.model.Station
 import java.io.ByteArrayOutputStream
@@ -42,6 +43,41 @@ fun Station.toMediaItem(context: Context? = null, mimeType: String? = null): Med
         .setMediaMetadata(metadata.build())
         .build()
 }
+
+/**
+ * What the player is handed for one of the broadcaster's stations.
+ *
+ * The station table holds the broadcaster's own page, because the rendition's URL is signed and
+ * expires within hours and nothing may keep a copy of it. The player needs the rendition that was
+ * resolved a moment ago, and it needs to be told what that URL is. Keeping the two apart here is
+ * what stops the page URL being handed to the player as if it were a stream: the page is a web
+ * page, the rendition is HLS, and the player fails on the difference.
+ */
+data class BroadcastPlayback(
+    val url: String,
+    val mimeType: String,
+    /** The broadcaster's frame for the live video, or the station's own mark when it has none. */
+    val artworkUrl: String?,
+)
+
+/** The rendition a broadcaster's station resolved to, ready for the player. */
+fun Station.broadcastPlayback(renditionUrl: String, artworkUrl: String?): BroadcastPlayback =
+    BroadcastPlayback(
+        url = renditionUrl,
+        mimeType = MimeTypes.APPLICATION_M3U8,
+        artworkUrl = artworkUrl ?: logoUrl,
+    )
+
+/**
+ * A broadcaster's station as the player sees it: the rendition, not the page it was resolved from.
+ *
+ * This is the only way a broadcaster's station may be turned into something playable. The station
+ * the table keeps is not playable on its own, so a `toMediaItem()` call on it would hand the
+ * player the broadcaster's web page.
+ */
+fun Station.toBroadcastMediaItem(context: Context? = null, playback: BroadcastPlayback): MediaItem =
+    copy(streamUrl = playback.url, logoUrl = playback.artworkUrl)
+        .toMediaItem(context, playback.mimeType)
 
 /** What sits under the station name on the lock screen: the city if there is one, else the country. */
 private fun Station.artistLine(): String =

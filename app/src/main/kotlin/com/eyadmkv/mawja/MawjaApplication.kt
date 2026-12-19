@@ -6,9 +6,11 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import com.eyadmkv.mawja.core.model.BroadcastStations
 import com.eyadmkv.mawja.core.model.Station
 import com.eyadmkv.mawja.core.playback.CarLibrary
 import com.eyadmkv.mawja.core.playback.CarLibrarySource
+import com.eyadmkv.mawja.core.playback.LiveRendition
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.flow.first
 
@@ -29,6 +31,14 @@ class MawjaApplication : Application(), SingletonImageLoader.Factory {
             }
 
             override suspend fun favorites(): List<Station> = graph.stationRepository.favorites()
+
+            // The car gets a station's id and nothing else, and a broadcaster's row holds the
+            // broadcaster's page rather than audio, so the audio is resolved when the car asks.
+            override suspend fun rendition(mediaId: String): LiveRendition? {
+                val videoId = BroadcastStations.videoId(mediaId) ?: return null
+                val stream = runCatching { graph.broadcast.resolve(videoId) }.getOrNull() ?: return null
+                return LiveRendition(url = stream.url, artworkUrl = stream.artworkUrl)
+            }
         }
     }
 

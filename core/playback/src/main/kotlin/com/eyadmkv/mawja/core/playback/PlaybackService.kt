@@ -25,14 +25,17 @@ import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaSession
+import com.eyadmkv.mawja.core.model.BroadcastStations
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 
 /**
@@ -48,6 +51,12 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var session: MediaLibraryService.MediaLibrarySession
 
     private val waveformTap = WaveformTap { level -> WaveformBus.push(level) }
+
+    /**
+     * The service's own work: the car's lookups and a reconnect that has to resolve a fresh
+     * rendition first. It lives as long as the service, so nothing outlives playback.
+     */
+    private val work = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** When playback last stopped being live, or null while it is live. */
     private var leftLiveEdgeAtMs: Long? = null
@@ -102,6 +111,24 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun reconnectAtLiveEdge() {
         val item = player.currentMediaItem ?: return
+        val source = CarLibrary.source
+        if (source != null && BroadcastStations.isBroadcast(item.mediaId)) {
+            // A broadcaster's URL is signed and short-lived: by the time a stream has been down it
+            // has expired, and reconnecting on it can only fail again. A fresh one is resolved
+            // first, and the item keeps its id and its metadata so the notification does not change.
+            work.launch {
+                val rendition = runCatching { source.rendition(item.mediaId) }.getOrNull()
+                    ?: return@launch
+                withContext(Dispatchers.Main) {
+                    reconnect(item.buildUpon().setUri(rendition.url).build())
+                }
+            }
+            return
+        }
+        reconnect(item)
+    }
+
+    private fun reconnect(item: MediaItem) {
         reconnecting = true
         try {
             player.setMediaItem(item)
@@ -194,6 +221,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        work.cancel()
         session.release()
         player.release()
         super.onDestroy()
@@ -208,8 +236,6 @@ class PlaybackService : MediaLibraryService() {
      * here touches the phone app's screens or its player.
      */
     private inner class LibraryCallback : MediaLibraryService.MediaLibrarySession.Callback {
-
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         override fun onGetLibraryRoot(
             session: MediaLibraryService.MediaLibrarySession,
@@ -250,17 +276,36 @@ class PlaybackService : MediaLibraryService() {
         /**
          * A browsed station comes back to the session with an id and nothing else; this is where
          * it becomes something the player can actually open, with its stream URL.
+         *
+         * A broadcaster's station is the exception: the URL its row holds is the broadcaster's
+         * page, so the audio has to be resolved here, exactly as the app's own screen does it.
          */
         override fun onAddMediaItems(
             session: MediaSession,
             browser: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> = future {
-            val stations = CarLibrary.source?.let { runBlocking { it.stations() + it.favorites() } }
-                .orEmpty()
-                .associateBy { it.id }
+            val source = CarLibrary.source
+            val stations = if (source == null) {
+                emptyMap()
+            } else {
+                (source.stations() + source.favorites()).associateBy { it.id }
+            }
             mediaItems.map { item ->
-                stations[item.mediaId]?.toMediaItem(this@PlaybackService) ?: item
+                // The app's own screen resolves a broadcast before it hands the item over, so an
+                // item that already carries a URL is finished: resolving it again would only make
+                // the listener wait for a second metadata and master fetch.
+                if (item.localConfiguration?.uri != null) return@map item
+                val station = stations[item.mediaId] ?: return@map item
+                if (!BroadcastStations.isBroadcast(station.id)) {
+                    return@map station.toMediaItem(this@PlaybackService)
+                }
+                val rendition = source?.rendition(station.id)
+                    ?: throw IllegalStateException("no broadcast rendition for ${station.id}")
+                station.toBroadcastMediaItem(
+                    this@PlaybackService,
+                    station.broadcastPlayback(rendition.url, rendition.artworkUrl),
+                )
             }.toMutableList()
         }
 
@@ -278,7 +323,7 @@ class PlaybackService : MediaLibraryService() {
             block: () -> LibraryResult<MediaItem>,
         ): ListenableFuture<LibraryResult<MediaItem>> {
             val future = SettableFuture.create<LibraryResult<MediaItem>>()
-            scope.launch {
+            work.launch {
                 future.set(
                     runCatching { block() }.getOrNull()
                         ?: LibraryResult.ofError(LibraryResult.RESULT_ERROR_UNKNOWN),
@@ -291,7 +336,7 @@ class PlaybackService : MediaLibraryService() {
             block: () -> LibraryResult<ImmutableList<MediaItem>>,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
-            scope.launch {
+            work.launch {
                 future.set(
                     runCatching { block() }.getOrNull()
                         ?: LibraryResult.ofError(LibraryResult.RESULT_ERROR_UNKNOWN),
@@ -300,9 +345,17 @@ class PlaybackService : MediaLibraryService() {
             return future
         }
 
-        private fun <T> future(block: () -> T): ListenableFuture<T> {
+        private fun <T> future(block: suspend () -> T): ListenableFuture<T> {
             val future = SettableFuture.create<T>()
-            scope.launch { future.set(block()) }
+            work.launch {
+                // A block that throws must fail the request: a future that is never completed
+                // leaves the car waiting on an answer that is not coming.
+                try {
+                    future.set(block())
+                } catch (throwable: Throwable) {
+                    future.setException(throwable)
+                }
+            }
             return future
         }
     }

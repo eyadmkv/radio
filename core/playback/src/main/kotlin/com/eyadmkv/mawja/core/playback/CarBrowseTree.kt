@@ -21,10 +21,26 @@ data class BrowseNode(
     val browsable: Boolean get() = children.isNotEmpty() || !playable
 }
 
+/**
+ * The audio a broadcaster's station is playing right now.
+ *
+ * The URL is signed and expires, so it is resolved when it is needed and never stored.
+ */
+data class LiveRendition(val url: String, val artworkUrl: String?)
+
 /** Where the car's tree gets its stations. Implemented by the app, which owns the cache. */
 interface CarLibrarySource {
     suspend fun stations(): List<Station>
     suspend fun favorites(): List<Station>
+
+    /**
+     * The audio for a broadcaster's station, resolved now.
+     *
+     * [mediaId] is the station's id. Null for an ordinary station, which carries its own URL, and
+     * when the broadcast cannot be reached at this moment. The default keeps every other
+     * implementation ordinary-stations-only.
+     */
+    suspend fun rendition(mediaId: String): LiveRendition? = null
 }
 
 /**
