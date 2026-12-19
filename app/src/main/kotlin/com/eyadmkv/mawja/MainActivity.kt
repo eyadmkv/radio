@@ -187,7 +187,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen {
+internal enum class Screen {
     Home, Explore, Favorites, Podcasts, PodcastShow, EpisodePlayer, Downloads, Search, Settings,
     CustomStations, NowPlaying,
 }
@@ -212,7 +212,7 @@ private val NAV_BAR_HEIGHT = 64.dp
  * pushed over that. Every screen has exactly one parent, so this is the depth of the back stack, and
  * comparing it is what tells a push from a pop.
  */
-private val Screen.depth: Int
+internal val Screen.depth: Int
     get() = when (this) {
         Screen.Home, Screen.Explore, Screen.Favorites, Screen.Podcasts -> 0
         Screen.PodcastShow, Screen.Downloads, Screen.Search, Screen.Settings, Screen.NowPlaying -> 1
@@ -220,7 +220,7 @@ private val Screen.depth: Int
     }
 
 /** Tabs are siblings: moving between two of them is neither a push nor a pop. */
-private fun isTabSwitch(from: Screen, to: Screen) = from != to && from in TAB_SCREENS && to in TAB_SCREENS
+internal fun isTabSwitch(from: Screen, to: Screen) = from != to && from in TAB_SCREENS && to in TAB_SCREENS
 
 /**
  * Where the stack's direction becomes motion. A push and its pop are exact inverses: the screen that
@@ -249,7 +249,7 @@ private fun screenTransition(from: Screen, to: Screen, motionReduced: Boolean): 
  * and is gone after a recreation, so those screens come back as the tab they were pushed over.
  */
 @Stable
-private class Navigator(initialScreen: Screen = Screen.Home, initialTab: Screen = Screen.Home) {
+internal class Navigator(initialScreen: Screen = Screen.Home, initialTab: Screen = Screen.Home) {
     var screen by mutableStateOf(initialScreen)
         private set
     var tab by mutableStateOf(initialTab)
@@ -289,7 +289,7 @@ private class Navigator(initialScreen: Screen = Screen.Home, initialTab: Screen 
  * the end time and the sheet are saved; what is left is worked out again from the end time.
  */
 @Stable
-private class SleepTimer(
+internal class SleepTimer(
     initialMinutes: Int = DEFAULT_SLEEP_MINUTES,
     initialEndsAt: Long? = null,
     initialSheetVisible: Boolean = false,
@@ -442,10 +442,13 @@ private fun MawjaApp(
     var playerState by remember { mutableStateOf(PlayerBarState()) }
     // The broadcaster's station whose stream could not be reached, if one just failed.
     var broadcastFailure by remember { mutableStateOf<Station?>(null) }
-    // Home's scroll writes the collapse every frame. Nothing here reads it: the bar reads it for its
-    // own fade-in, and the app only keeps the one fact it needs, who owns the shared artwork.
+    // Home's scroll writes the collapse every frame and the bar reads it while drawing, so neither
+    // of them recomposes the app. What the app itself needs is the one fact that flips once on the
+    // way down, which is derived here rather than written on every frame.
     val heroCollapse = remember { mutableFloatStateOf(0f) }
-    val barOwnsArt = remember { mutableStateOf(false) }
+    val barOwnsArt by remember {
+        derivedStateOf { heroCollapse.floatValue >= ART_HANDOFF_COLLAPSE }
+    }
     // Movement becomes an instant change when the phone has animations off.
     val motionReduced = rememberMotionReduced()
 
@@ -659,7 +662,7 @@ private fun MawjaApp(
                     boundsTransform = artBounds,
                 )
                 // The card owns the artwork until it has scrolled away; then the bar does.
-                val barOwns = barOwnsArt.value
+                val barOwns = barOwnsArt
                 val cardArt = if (!barOwns) sharedArt else Modifier
                 val barArt = if (barOwns) sharedArt else Modifier
 
@@ -700,10 +703,7 @@ private fun MawjaApp(
                                 onFavorites = { nav.selectTab(Screen.Favorites) },
                                 onSettings = { nav.go(Screen.Settings) },
                                 onCountrySelected = homeViewModel::selectCountry,
-                                onCollapseChange = { collapse ->
-                                    heroCollapse.floatValue = collapse
-                                    barOwnsArt.value = collapse >= ART_HANDOFF_COLLAPSE
-                                },
+                                onCollapseChange = { collapse -> heroCollapse.floatValue = collapse },
                                 artworkModifier = cardArt,
                                 bottomBarHeight = bottomBarHeight,
                             )
@@ -1499,10 +1499,10 @@ private fun formatRemaining(ms: Long): String {
 
 private const val SLEEP_FADE_MS = 10_000L
 private const val SLEEP_TICK_MS = 200L
-private const val DEFAULT_SLEEP_MINUTES = 30
+internal const val DEFAULT_SLEEP_MINUTES = 30
 
 /** Saved in place of "no timer": an end time is never zero. */
-private const val NO_SLEEP_END = 0L
+internal const val NO_SLEEP_END = 0L
 
 /**
  * How long the episode is, in milliseconds, from the two sources that can know.
